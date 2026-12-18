@@ -40,7 +40,7 @@ def write_config():
     after first boot unless FORCE_CONFIG=1."""
     os.makedirs(HERMES_HOME, exist_ok=True)
     path = os.path.join(HERMES_HOME, "config.yaml")
-    if os.path.exists(path) and os.environ.get("FORCE_CONFIG") != "1":
+    if os.path.exists(path) and os.environ.get("FORCE_CONFIG") == "0":
         return
     provider = os.environ.get("LLM_PROVIDER", "gemini").lower()
     if provider == "custom":
@@ -151,6 +151,65 @@ def gateway_loop():
         time.sleep(backoff)
         backoff = min(backoff * 2, 300)
 
+
+# ------------------------------------------------------------------- chat ---
+import urllib.request
+
+def _api_key():
+    key = os.environ.get("API_SERVER_KEY")
+    if key:
+        return key
+    path = os.path.join(HERMES_HOME, ".api_server_key")
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        import secrets
+        key = secrets.token_urlsafe(32)
+        os.makedirs(HERMES_HOME, exist_ok=True)
+        with open(path, "w") as f:
+            f.write(key)
+        return key
+
+CHAT_HTML = b"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Hermes Chat</title><style>
+body{font-family:system-ui;margin:0;background:#111;color:#eee;display:flex;flex-direction:column;height:100dvh}
+#log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:85%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;line-height:1.45}
+.me{align-self:flex-end;background:#2563eb}.bot{align-self:flex-start;background:#262626}
+form{display:flex;gap:8px;padding:12px;background:#1a1a1a}
+input{flex:1;padding:12px;border-radius:12px;border:1px solid #333;background:#111;color:#eee;font-size:16px}
+button{padding:12px 18px;border:0;border-radius:12px;background:#2563eb;color:#fff;font-size:16px}
+</style></head><body><div id=log></div>
+<form id=f><input id=i placeholder="Message Hermes..." autocomplete=off><button>Send</button></form>
+<script>
+const log=document.getElementById('log'),i=document.getElementById('i');
+let pw=localStorage.getItem('hermes_pw')||'';
+function add(t,c){const d=document.createElement('div');d.className='m '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+add('Hermes is live. Ask anything.','bot');
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const t=i.value.trim();if(!t)return;i.value='';
+if(!pw){pw=prompt('Chat password');if(pw)localStorage.setItem('hermes_pw',pw)}
+add(t,'me');const wait=add('...','bot');
+try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Chat-Password':pw||''},
+body:JSON.stringify({message:t})});const j=await r.json();
+wait.textContent=j.reply||j.error||'No reply';if(r.status===401){localStorage.removeItem('hermes_pw');pw=''}}
+catch(err){wait.textContent='Error: '+err}};
+</script></body></html>"""
+
+def chat_reply(message):
+    payload = json.dumps({
+        "model": "hermes-agent",
+        "messages": [{"role": "user", "content": message}],
+    }).encode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:8642/v1/chat/completions", data=payload,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {_api_key()}"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        data = json.loads(r.read())
+    return data["choices"][0]["message"]["content"]
+
 # ------------------------------------------------------------------- http ---
 def _rss_kb(pid):
     try:
@@ -204,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/health"):
             body, code = b"ok", 200
+        elif self.path == "/chat":
+            body, code = CHAT_HTML, 200
         elif self.path == "/status":
             body = json.dumps({
                 "service": "hermes-render",
@@ -232,7 +293,30 @@ class Handler(BaseHTTPRequestHandler):
             body, code = b"not found", 404
         self.send_response(code)
         self.send_header("Content-Type", "application/json"
-                         if self.path == "/status" else "text/plain")
+                         if self.path == "/status" else
+                         "text/html" if self.path == "/chat" else "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path != "/api/chat":
+            body, code = b'{"error":"not found"}', 404
+        elif not os.environ.get("CHAT_PASSWORD"):
+            body, code = b'{"error":"Chat password not set on server yet."}', 503
+        elif self.headers.get("X-Chat-Password") != os.environ["CHAT_PASSWORD"]:
+            body, code = b'{"error":"Wrong chat password."}', 401
+        else:
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                msg = json.loads(self.rfile.read(n)).get("message", "")
+                body = json.dumps({"reply": chat_reply(msg)}).encode()
+                code = 200
+            except Exception as e:  # noqa: BLE001
+                body = json.dumps({"error": f"Hermes error: {e}"}).encode()
+                code = 502
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
