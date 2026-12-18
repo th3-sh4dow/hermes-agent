@@ -366,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             proxy_websocket(self)
             return
-        if self.path in ("/", "/health"):
+        if self.path == "/health":
             body, code = b"ok", 200
         elif self.path == "/chat":
             body, code = CHAT_HTML, 200
