@@ -2,7 +2,7 @@
 # Official image ships Node + Chromium + FFmpeg (gateway idle ~300MB, browser
 # tools need >=2GB). Render free = 512MB RAM / 0.1 CPU, so this image is
 # Python-only: no browser tools, no Node, no TTS extras.
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -27,8 +27,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Hermes core + messaging extra only (Telegram/Discord/Slack).
 # Deliberately NOT installed: browser/playwright, tts, image, matrix, modal.
 ARG HERMES_REF=main
-RUN pip install --no-cache-dir \
-    "hermes-agent[messaging] @ git+https://github.com/NousResearch/hermes-agent.git@${HERMES_REF}" \
+# Upstream refuses wheel builds and pins deps for Python 3.14 only, so:
+# clone + editable install. Pillow pin relaxed 13.0.0 -> 12.3.0 to match
+# browser-harness (upstream does this via a uv override pip cannot read).
+RUN git clone --depth 1 --branch "${HERMES_REF}" \
+        https://github.com/NousResearch/hermes-agent.git /opt/hermes-src \
+    && cd /opt/hermes-src \
+    && sed -i 's/"Pillow==13.0.0/"Pillow==12.3.0/' pyproject.toml \
+    && pip install --no-cache-dir -e ".[messaging]" \
     && python -c "import hermes_cli"
 
 WORKDIR /app
