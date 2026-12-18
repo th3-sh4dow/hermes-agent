@@ -300,6 +300,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if self.path == "/admin/pair":
+            # Approving needs the pairing code itself (shown only to the
+            # Telegram user who messaged the bot, valid 1 hour). If a
+            # CHAT_PASSWORD is set, it is required as well.
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                code = json.loads(self.rfile.read(n)).get("code", "").strip()
+            except Exception:
+                code = ""
+            pw = os.environ.get("CHAT_PASSWORD")
+            if pw and self.headers.get("X-Chat-Password") != pw:
+                body, code_http = b'{"error":"Wrong chat password."}', 401
+            elif not code.isalnum() or len(code) > 16:
+                body, code_http = b'{"error":"Bad pairing code."}', 400
+            else:
+                r = subprocess.run(
+                    ["hermes", "pairing", "approve", "telegram", code],
+                    capture_output=True, text=True, timeout=120)
+                body = json.dumps({"ok": r.returncode == 0,
+                    "out": (r.stdout + r.stderr)[-500:]}).encode()
+                code_http = 200 if r.returncode == 0 else 502
+            self.send_response(code_http)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/api/chat":
             body, code = b'{"error":"not found"}', 404
         elif not os.environ.get("CHAT_PASSWORD"):
