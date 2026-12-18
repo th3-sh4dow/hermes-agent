@@ -143,6 +143,20 @@ def sync_loop():
         gc.collect()
 
 # ---------------------------------------------------------------- gateway ---
+
+def memory_watchdog():
+    """Restart gateway before container OOM kills the whole service."""
+    import time, signal
+    while True:
+        time.sleep(20)
+        anon = container_anon_mb()
+        pid = STATE.get("gateway_pid")
+        if anon and anon > 440 and pid:
+            print(f"[wrapper] anon {anon}MB > 440, restarting gateway", flush=True)
+            try: os.kill(pid, signal.SIGTERM)
+            except OSError: pass
+            time.sleep(60)
+
 def gateway_loop():
     backoff = 5
     while True:
@@ -480,6 +494,7 @@ def main():
     signal.signal(signal.SIGINT, on_sigterm)
 
     threading.Thread(target=gateway_loop, daemon=True).start()
+    threading.Thread(target=memory_watchdog, daemon=True).start()
     print(f"[wrapper] health server on :{PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
