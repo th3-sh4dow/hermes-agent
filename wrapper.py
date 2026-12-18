@@ -31,7 +31,7 @@ HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
 PORT = int(os.environ.get("PORT", "10000"))
 SYNC_INTERVAL = int(os.environ.get("SYNC_INTERVAL", "300"))  # 5 min
 DRIVE_REMOTE = "gdrive:hermes-state"
-STATE = {"gateway_pid": None, "gateway_restarts": 0, "last_sync": None,
+STATE = {"gateway_pid": None, "gateway_restarts": 0, "last_sync": None, "gateway_log": [],
          "last_error": None, "started_at": time.time()}
 
 # ---------------------------------------------------------------- config ---
@@ -150,9 +150,16 @@ def gateway_loop():
         try:
             proc = subprocess.Popen(
                 ["hermes", "gateway", "run"],
-                stdout=sys.stdout, stderr=subprocess.STDOUT,
-                env=dict(os.environ))
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, env=dict(os.environ))
             STATE["gateway_pid"] = proc.pid
+            for line in proc.stdout:
+                print(line, end="", flush=True)
+                low = line.lower()
+                if any(k in low for k in ("webapp", "auth", "error",
+                                          "unavailable", "9120", "pairing")):
+                    STATE["gateway_log"] = (
+                        STATE["gateway_log"] + [line.strip()])[-20:]
             rc = proc.wait()
             STATE["gateway_pid"] = None
             STATE["gateway_restarts"] += 1
@@ -336,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                     or os.environ.get("GOOGLE_API_KEY")
                     or os.environ.get("OPENROUTER_API_KEY")
                     or os.environ.get("CUSTOM_API_KEY")),
+                "gateway_log": STATE["gateway_log"],
                 "telegram_configured": bool(
                     os.environ.get("TELEGRAM_BOT_TOKEN")),
             }).encode()
