@@ -2,7 +2,7 @@
 # Official image ships Node + Chromium + FFmpeg (gateway idle ~300MB, browser
 # tools need >=2GB). Render free = 512MB RAM / 0.1 CPU, so this image is
 # Python-only: no browser tools, no Node, no TTS extras.
-FROM python:3.14-slim
+FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
