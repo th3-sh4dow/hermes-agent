@@ -268,6 +268,38 @@ def proxy_webapp(handler, method):
     finally:
         conn.close()
 
+
+def proxy_websocket(handler):
+    """Raw TCP relay for WebSocket upgrade to the gateway Webapp (9120).
+    Hermes Mobile/Desktop hold a WS connection; plain HTTP proxying breaks it."""
+    import socket, select
+    upstream = socket.create_connection(("127.0.0.1", 9120), timeout=30)
+    lines = [f"GET {handler.path} HTTP/1.1"]
+    for k, v in handler.headers.items():
+        if k.lower() == "host":
+            v = "127.0.0.1:9120"
+        lines.append(f"{k}: {v}")
+    lines.append("X-Forwarded-Proto: https")
+    upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+    client = handler.connection
+    client.setblocking(False)
+    upstream.setblocking(False)
+    try:
+        while True:
+            r, _, _ = select.select([client, upstream], [], [], 300)
+            if not r:
+                break
+            for src in r:
+                data = src.recv(65536)
+                if not data:
+                    return
+                (upstream if src is client else client).sendall(data)
+    except OSError:
+        pass
+    finally:
+        try: upstream.close()
+        except OSError: pass
+
 # ------------------------------------------------------------------- http ---
 def _rss_kb(pid):
     try:
@@ -331,6 +363,9 @@ def container_mem_mb():
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            proxy_websocket(self)
+            return
         if self.path in ("/", "/health"):
             body, code = b"ok", 200
         elif self.path == "/chat":
