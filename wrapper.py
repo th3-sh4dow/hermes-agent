@@ -68,8 +68,8 @@ def write_config():
     lean = (
         "\n# --- Render free-tier (512MB) lean profile ---\n"
         "platform_toolsets:\n"
-        "  telegram: [terminal, file, web, skills, todo, cronjob, messaging]\n"
-        "  api_server: [terminal, file, web, skills, todo, cronjob]\n"
+        "  telegram: [terminal, file, web, todo]\n"
+        "  api_server: [terminal, file, web, todo]\n"
     )
     api_key = os.environ.get("API_SERVER_KEY", "")
     api_block = ""
@@ -151,7 +151,7 @@ def gateway_loop():
             proc = subprocess.Popen(
                 ["hermes", "gateway", "run"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, env=dict(os.environ))
+                text=True, env={**os.environ, "MALLOC_TRIM_THRESHOLD_": "65536", "MALLOC_ARENA_MAX": "2", "PYTHONMALLOC": "malloc"})
             STATE["gateway_pid"] = proc.pid
             for line in proc.stdout:
                 print(line, end="", flush=True)
