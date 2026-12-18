@@ -152,14 +152,52 @@ def gateway_loop():
         backoff = min(backoff * 2, 300)
 
 # ------------------------------------------------------------------- http ---
-def mem_mb():
+def _rss_kb(pid):
     try:
-        with open("/proc/self/status") as f:
+        with open(f"/proc/{pid}/status") as f:
             for line in f:
                 if line.startswith("VmRSS:"):
-                    return round(int(line.split()[1]) / 1024)
+                    return int(line.split()[1])
     except OSError:
         pass
+    return 0
+
+def mem_mb(pid="self"):
+    kb = _rss_kb(pid)
+    return round(kb / 1024) if kb else None
+
+def tree_rss_mb(root_pid):
+    """RSS of a process plus all its descendants, in MB."""
+    if not root_pid:
+        return None
+    ppid = {}
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/stat") as f:
+                    ppid[int(name)] = int(f.read().rsplit(") ", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+    except OSError:
+        return mem_mb(root_pid)
+    total, frontier = 0, [root_pid]
+    while frontier:
+        pid = frontier.pop()
+        total += _rss_kb(pid)
+        frontier += [p for p, parent in ppid.items() if parent == pid]
+    return round(total / 1024) if total else None
+
+def container_mem_mb():
+    """Whole-container memory from cgroup (what Render's 512MB limit sees)."""
+    for path in ("/sys/fs/cgroup/memory.current",
+                 "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            with open(path) as f:
+                return round(int(f.read()) / 1048576)
+        except (OSError, ValueError):
+            continue
     return None
 
 class Handler(BaseHTTPRequestHandler):
@@ -171,6 +209,9 @@ class Handler(BaseHTTPRequestHandler):
                 "service": "hermes-render",
                 "uptime_s": round(time.time() - STATE["started_at"]),
                 "wrapper_rss_mb": mem_mb(),
+                "gateway_rss_mb": tree_rss_mb(STATE["gateway_pid"]),
+                "container_mem_mb": container_mem_mb(),
+                "container_limit_mb": 512,
                 "gateway_pid": STATE["gateway_pid"],
                 "gateway_restarts": STATE["gateway_restarts"],
                 "drive_sync_configured": bool(
