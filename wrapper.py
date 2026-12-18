@@ -78,8 +78,22 @@ def write_config():
             "\nplatforms:\n  api_server:\n    enabled: true\n"
             '    extra:\n      key: "${API_SERVER_KEY}"\n'
         )
+    public_url = os.environ.get(
+        "PUBLIC_URL", "https://hermes-agent-bicky.onrender.com")
+    webapp_block = (
+        "\nwebapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9120\n"
+        f'  public_url: "{public_url}"\n'
+        "\ndashboard:\n  trusted_proxies:\n    - \"127.0.0.1\"\n"
+    )
+    chat_pw = os.environ.get("CHAT_PASSWORD")
+    if chat_pw:
+        webapp_block += (
+            "  basic_auth:\n    username: bicky\n"
+            f'    password: "{chat_pw}"\n'
+            f'    secret: "{_api_key()}"\n'
+        )
     with open(path, "w") as f:
-        f.write(model_block + lean + api_block)
+        f.write(model_block + lean + api_block + webapp_block)
     print(f"[wrapper] config written (provider={provider})", flush=True)
 
 # ------------------------------------------------------------- drive sync ---
@@ -210,6 +224,43 @@ def chat_reply(message):
         data = json.loads(r.read())
     return data["choices"][0]["message"]["content"]
 
+
+# ------------------------------------------------------------- webapp proxy --
+import http.client
+
+def proxy_webapp(handler, method):
+    """Proxy to Hermes gateway Webapp (127.0.0.1:9120) so Hermes Mobile /
+    Desktop can connect via this service's HTTPS URL (Render terminates TLS).
+    Auth is Hermes' own sign-in gate (basic auth from CHAT_PASSWORD)."""
+    n = int(handler.headers.get("Content-Length", 0) or 0)
+    body = handler.rfile.read(n) if n else None
+    headers = {k: v for k, v in handler.headers.items()
+               if k.lower() not in ("host", "content-length", "connection")}
+    headers["X-Forwarded-Proto"] = "https"
+    headers["X-Forwarded-For"] = handler.client_address[0]
+    conn = http.client.HTTPConnection("127.0.0.1", 9120, timeout=120)
+    try:
+        conn.request(method, handler.path, body=body, headers=headers)
+        resp = conn.getresponse()
+        data = resp.read()
+        handler.send_response(resp.status)
+        for k, v in resp.getheaders():
+            if k.lower() not in ("transfer-encoding", "connection",
+                                 "content-length"):
+                handler.send_header(k, v)
+        handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        handler.wfile.write(data)
+    except Exception as e:  # noqa: BLE001
+        msg = json.dumps({"error": f"webapp proxy: {e}"}).encode()
+        handler.send_response(502)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(msg)))
+        handler.end_headers()
+        handler.wfile.write(msg)
+    finally:
+        conn.close()
+
 # ------------------------------------------------------------------- http ---
 def _rss_kb(pid):
     try:
@@ -290,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             }).encode()
             code = 200
         else:
-            body, code = b"not found", 404
+            proxy_webapp(self, "GET")
+            return
         self.send_response(code)
         self.send_header("Content-Type", "application/json"
                          if self.path == "/status" else
@@ -328,7 +380,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path != "/api/chat":
-            body, code = b'{"error":"not found"}', 404
+            proxy_webapp(self, "POST")
+            return
         elif not os.environ.get("CHAT_PASSWORD"):
             body, code = b'{"error":"Chat password not set on server yet."}', 503
         elif self.headers.get("X-Chat-Password") != os.environ["CHAT_PASSWORD"]:
