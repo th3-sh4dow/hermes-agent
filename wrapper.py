@@ -306,6 +306,18 @@ def tree_rss_mb(root_pid):
         frontier += [p for p, parent in ppid.items() if parent == pid]
     return round(total / 1024) if total else None
 
+def container_anon_mb():
+    """Anonymous (real RAM) memory from cgroup memory.stat; memory.current
+    also counts reclaimable page cache, which inflates the headline."""
+    try:
+        with open("/sys/fs/cgroup/memory.stat") as f:
+            for line in f:
+                if line.startswith("anon "):
+                    return round(int(line.split()[1]) / 1048576)
+    except (OSError, ValueError):
+        pass
+    return None
+
 def container_mem_mb():
     """Whole-container memory from cgroup (what Render's 512MB limit sees)."""
     for path in ("/sys/fs/cgroup/memory.current",
@@ -330,6 +342,7 @@ class Handler(BaseHTTPRequestHandler):
                 "wrapper_rss_mb": mem_mb(),
                 "gateway_rss_mb": tree_rss_mb(STATE["gateway_pid"]),
                 "container_mem_mb": container_mem_mb(),
+                "container_anon_mb": container_anon_mb(),
                 "container_limit_mb": 512,
                 "gateway_pid": STATE["gateway_pid"],
                 "gateway_restarts": STATE["gateway_restarts"],
